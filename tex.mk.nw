@@ -59,24 +59,42 @@ latexmk(1) succeeds for a document that settled even if a file it asked for coul
 not be made, for instance when [[\bibliography]] names a file that doesn't
 exist, so such a document counts as compiled here too.
 
-The limit is seven passes, kept in [[TEX_MAX_PASSES]].
-latexmk(1) stops after five by default, which can be too few for a document
-using the [[footnotereuse]] option of the didactic package, whose footnotes need
-several passes to settle.
+There must be a limit, since some documents never settle, but one that is too low
+is costly.
+Only the [[make]] that runs out of passes gives the warning: the next one finds
+the output up to date and says nothing.
+The five passes that latexmk(1) allows by default are too few for some documents
+that do settle.
+Documents whose layout depends on the [[.aux]] file need several: a run decides
+where something goes, which moves something else, which the next run sees.
+Dense margin notes do this (one run records where a page must end for a note, the
+next applies it, and the one after sees the notes in their new places), and so do
+footnotes with the [[footnotereuse]] option of the didactic package.
+Thus we allow ten.
+A document that settles earlier isn't affected, since it gets no more passes than
+it needs.
+<<default limit of passes>>=
+10
+@
+
+The limit is kept in [[TEX_MAX_PASSES]].
 The one number drives two loops, because which of them does the work depends on
 the command.
 latexmk(1) reruns LaTeX itself, so its limit is its [[$max_repeat]] variable.
 A plain [[pdflatex]] runs once per call, so there the shell loop below is the
 only one.
 A project that needs another limit sets [[TEX_MAX_PASSES]]: a [[$max_repeat]] in
-a [[latexmkrc]] file has no effect, since the one on the command line here
+a [[latexmkrc]] file has no effect here, since the one on the command line
 overrides it.
+That goes for our own [[latexmkrc]] too (\cref{tex:Documents}), which is for when
+latexmk(1) is run without these variables.
 <<variables>>=
-TEX_MAX_PASSES?=  7
+TEX_MAX_PASSES?=  <<default limit of passes>>
 LATEX?=           latexmk -dvi -use-make -8bit -e '$$max_repeat=${TEX_MAX_PASSES}'
 PDFLATEX?=        latexmk -pdf -use-make -8bit -e '$$max_repeat=${TEX_MAX_PASSES}'
 LATEXFLAGS?=
-PREPROCESS.tex?=  ${PDFLATEX} ${LATEXFLAGS} $<
+PREPROCESS.tex?=  ${PDFLATEX} ${LATEXFLAGS} \
+  $(if $(findstring latexmk,${PDFLATEX}),,-output-directory=${TEX_OUTDIR}) $<
 PREPROCESS.dtx?=  ${PREPROCESS.tex}
 TEX_OUTDIR?=      ltxobj
 COMPILE.tex?=     $(call TEX_COMPILE,${PDFLATEX})
@@ -396,7 +414,7 @@ ${RM} ${TEX_RUNDIR}/*.texrunlog ${TEX_RUNDIR}/*.texrunstatus
 @
 
 
-\section{Targets for documents}
+\section{Targets for documents}\label{tex:Documents}
 
 Now we will treat how to compile documents.
 <<targets for documents>>=
@@ -417,6 +435,25 @@ latexmkrc:
 @ We also add the corresponding line for cleaning.
 <<distclean recipe>>=
 [ ! -L latexmkrc ] || ${RM} latexmkrc
+@
+
+The first entry of that file sets how many runs latexmk(1) may make.
+It has no effect on the recipes in this file while [[LATEX]] and [[PDFLATEX]] have
+their default values, since those pass [[TEX_MAX_PASSES]] on the command line.
+It is for latexmk(1) run in another way in a directory that has the file: by
+hand, by an editor, by [[NOWEAVE.pdf]] in [[noweb.mk]], or by a project that sets
+[[PDFLATEX]] to a latexmk(1) command without [[TEX_MAX_PASSES]].
+We take the number from the same chunk, [[<<default limit of passes>>]], so that
+a document doesn't settle one way and not the other.
+
+Stopping too early is worse here than it sounds.
+latexmk(1) stops with exit status 12, but it then counts the target as up to 
+date, so its next run does nothing, returns 0 and keeps the PDF of the last 
+run, which isn't settled.
+We could leave the limit to each document, but a failure that a retry hides 
+doesn't point anyone to the cure.
+<<[[latexmkrc]]>>=
+$max_repeat = <<default limit of passes>>;
 @
 
 We will now discuss the different files we need latex(1) to generate.
@@ -441,14 +478,46 @@ ${PREPROCESS.tex}
 @
 
 \subsection{Bibliographies}
+\label{tex:Bibliographies}
 
-One file that is commonly needed is the one used to create the bibliography, 
+One file that is commonly needed is the one used to create the bibliography,
 the [[.bbl]] file.
-There are two ways to create this file, either using classical bibtex(1) or 
+There are two ways to create this file, either using classical bibtex(1) or
 using the [[biblatex]] package and biber(1).
+We must pick exactly one of them.
+Both approaches define a rule for the same [[%.bbl]] target, and the classical
+one can always be satisfied---every document produces an [[.aux]] file---so if
+both rules are active make(1) always chooses bibtex(1) and never reaches
+biber(1).
+For a [[biblatex]] document that is wrong: latexmk(1) asks make(1) for the
+missing [[.bbl]], bibtex(1) finds nothing to do in the [[.aux]] file and fails,
+and only then does latexmk(1) run biber(1) by itself.
+The document comes out right, but each build that lacks the [[.bbl]] carries a
+failed sub-make in its log.
+And since that is a recipe that failed, a document that doesn't settle would
+count as broken (\cref{tex:Intro}).
+
+The variable [[TEX_BIB]] therefore selects the backend.
+It defaults to biber(1), since [[biblatex]] is the common case.
+A document that uses classical bibtex(1), or [[biblatex]] with
+[[backend=bibtex]], should set it to [[bibtex]].
+Under latexmk(1) it still comes out right with the default, since make(1) fails
+to create the [[.bbl]] and latexmk(1) then runs bibtex(1) by itself, at the cost
+of one failed sub-make in the log.
+That failure is a missing rule and not a failed recipe, so it doesn't make an
+unsettled document count as broken (\cref{tex:Intro}).
+Under plain pdflatex(1) it does not, since biber(1) has no [[.bcf]] file to read.
+Since make(1) evaluates the conditional below when it reads this file, a project
+must set [[TEX_BIB]] before it includes [[tex.mk]], or on the command line.
+<<variables>>=
+TEX_BIB?=           biber
+@ With the backend chosen, we include only the matching [[.bbl]] rule.
 <<bibliography files>>=
+ifeq (${TEX_BIB},bibtex)
 <<bbl target for bibtex>>
+else
 <<bbl target for biber>>
+endif
 @
 
 The first approach, using bibtex(1), depends on the [[.aux]] file.
@@ -463,12 +532,35 @@ ${TEX_OUTDIR}/%.bbl: ${TEX_OUTDIR}/%.aux
 
 The second approach uses the [[biblatex]] package~\cite{biblatex} and 
 biber(1)~\cite{biber}.
-They do not rely on the [[.aux]] file, instead [[biblatex]] creates a [[.bcf]] 
+They do not rely on the [[.aux]] file, instead [[biblatex]] creates a [[.bcf]]
 file.
-Thus its target is exactly the same as that of the [[.aux]] file.
+Who runs \LaTeX{} to create it depends on what compiles the document, so the two
+cases need different rules.
+
+Under latexmk(1) there must be no rule for the [[.bcf]] file.
+latexmk(1) has already run \LaTeX{} when it asks make(1) for the [[.bbl]], so if
+the [[.bcf]] file is missing then the document doesn't use biber(1), or it failed
+before writing the file, and running \LaTeX{} again doesn't help.
+It does harm.
+A nested latexmk(1) without an output directory leaves \TeX{}'s files in the
+current directory, where they stay after [[make clean]].
+With the same output directory, as with [[TEX_OUTDIR=.]], it asks make(1) for the
+same [[.bbl]] again, which recurses without end.
+
+Under plain pdflatex(1) nothing else creates the [[.bcf]] file, so we need the
+rule, and we need it to put the file where biber(1) will look.
+That is why [[PREPROCESS.tex]] passes the output directory exactly when the
+command isn't latexmk(1).
+Nothing asks for the [[.bbl]] under pdflatex(1) though, so a project must add it
+as a prerequisite of the document, for example
+[[ltxobj/doc.pdf: ltxobj/doc.bbl]].
+As with [[TEX_BIB]], the choice is made when make(1) reads this file, so a project
+must set [[PDFLATEX]] before it includes [[tex.mk]], or on the command line.
 <<bbl target for biber>>=
+ifeq ($(findstring latexmk,${PDFLATEX}),)
 ${TEX_OUTDIR}/%.bcf: %.tex
 	<<create output directory and preprocess TeX>>
+endif
 @ This [[.bcf]] file is in turn used by biber(1) to create the [[.bbl]] file.
 To compile the [[.bbl]] with biber(1) and put the output files in the desired
 directory, we do the following.
@@ -688,9 +780,15 @@ documents.
 	<<compile DVI>>
 	-${LN} ${TEX_OUTDIR}/$@ $@
 @ However, we must tell make(1) how to make a [[.bbl]] etc.\ from [[.dtx]].
+The [[.bcf]] file gets a rule only without latexmk(1), for the reasons in
+\cref{tex:Bibliographies}.
 <<compile class and package documentation>>=
-${TEX_OUTDIR}/%.aux ${TEX_OUTDIR}/%.bcf ${TEX_OUTDIR}/%.idx: %.dtx
+${TEX_OUTDIR}/%.aux ${TEX_OUTDIR}/%.idx: %.dtx
 	${PREPROCESS.dtx}
+ifeq ($(findstring latexmk,${PDFLATEX}),)
+${TEX_OUTDIR}/%.bcf: %.dtx
+	${PREPROCESS.dtx}
+endif
 @
 
 
